@@ -2,6 +2,9 @@
 
 # dependencies
 /node_modules
+node_modules/
+# nested build output (mis. examples/*/.next, examples/*/node_modules)
+.next/
 /.pnp
 .pnp.*
 .yarn/*
@@ -39,3 +42,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local SQLite state
+soc.db
+soc.db-shm
+soc.db-wal

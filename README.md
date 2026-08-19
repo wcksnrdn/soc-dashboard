@@ -1,36 +1,66 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# SOC Threat Console — Expert System + Dashboard
 
-## Getting Started
+Dashboard SOC berbasis **Next.js (App Router + TypeScript + Tailwind v4)** dengan
+**expert system Certainty Factor** yang menggabungkan output model ML (dari
+`soc-mini-project`) dengan konteks perilaku IP (frekuensi, reputasi, waktu).
 
-First, run the development server:
+## Arsitektur
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```
+Browser ──▶ Next.js /dashboard ──poll 3s──▶ /api/alerts ──▶ SQLite (soc.db)
+                                   ▲
+Sumber ──▶ /api/analyze ──▶ Python FastAPI (:8000) ──▶ model RF/CNN-LSTM/MLP
+                     └─▶ Certainty Factor (lib/expertSystem) ─▶ simpan alert
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Cara menjalankan (butuh 2 terminal)
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+**Terminal 1 — Python Model API** (folder `soc-mini-project/api-server`):
+```bash
+cd ../soc-mini-project/api-server
+pip install -r requirements.txt        # sekali saja
+python3 -m uvicorn main:app --port 8000
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+**Terminal 2 — Dashboard**:
+```bash
+node seed.mjs        # isi data dummy demo (sekali; aman diulang, idempoten)
+npm run dev          # buka http://localhost:3000  (root auto-redirect ke /dashboard)
+```
 
-## Learn More
+> URL Python API bisa diubah lewat env `PYTHON_API_URL` (default `http://localhost:8000`).
+> Dashboard tetap bisa ditampilkan tanpa Python API (pakai data seed); Python API
+> hanya diperlukan saat memanggil `POST /api/analyze`.
 
-To learn more about Next.js, take a look at the following resources:
+## Struktur kunci
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Path | Isi |
+|---|---|
+| `lib/expertSystem/certaintyFactor.ts` | Rumus kombinasi CF (`combineCF`) |
+| `lib/expertSystem/rules.ts` | 4 penghitung CF + severity + rekomendasi (ber-JSDoc untuk BAB III) |
+| `lib/store/ipTracker.ts` | SQLite: tabel `requests`, `incidents`, `alerts` |
+| `lib/pythonApi.ts` | Klien ke FastAPI |
+| `app/api/analyze/route.ts` | Orkestrasi: model → CF → simpan → respons |
+| `app/api/alerts/route.ts` | Daftar alert + statistik untuk dashboard |
+| `app/dashboard/page.tsx` | UI konsol SOC (dark, monospace, per-severity) |
+| `seed.mjs` | Data demo (CF dihitung dari fakta, bukan dikarang) |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Contoh memanggil `/api/analyze`
 
-## Deploy on Vercel
+```bash
+curl -X POST http://localhost:3000/api/analyze -H 'Content-Type: application/json' -d '{
+  "type": "payload",
+  "sourceIp": "203.0.113.10",
+  "data": { "payload_text": "/p?id=1 UNION SELECT user,pass FROM users--", "method": "GET" }
+}'
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Catatan metodologi (penting untuk skripsi)
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- **CSIC 2010 hanya berlabel biner** (normal vs anomalous). Confidence pada
+  respons adalah keyakinan ASLI model untuk itu. Pemisahan `sqli` vs `xss`
+  berasal dari **heuristik signature** (ditandai `attack_subtype_source`), bukan
+  dari model ML — karena datasetnya memang tak punya label sub-tipe.
+- Model utama = **Random Forest** (payload F1 0.977 > CNN-LSTM 0.964; flow
+  F1-macro 0.999 > MLP 0.953). Model DL tetap bisa dipanggil sebagai pembanding
+  via `?model=cnn_lstm` / `?model=mlp` di Python API.

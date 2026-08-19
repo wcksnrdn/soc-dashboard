@@ -1,0 +1,14 @@
+{
+  "name": "ardan-store-demo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Website contoh yang memasang SOC Guard untuk demo integrasi multi-tenant",
+  "scripts": {
+    "start": "node server.mjs",
+    "attack": "node attack.mjs"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
