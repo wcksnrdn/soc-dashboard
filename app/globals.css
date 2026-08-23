@@ -56,3 +56,16 @@ body {
   box-shadow: 0 0 8px 2px rgba(34, 211, 238, 0.7);
   animation: dlFlow 1.8s linear infinite;
 }
+
+/* ====================================================================
+   Neural Network Page (/neural-network)
+   ==================================================================== */
+
+/* Layer info tooltip entrance */
+.nn-layer-info {
+  animation: nnInfoIn 0.15s ease-out;
+}
+@keyframes nnInfoIn {
+  from { opacity: 0; transform: translate(-50%, 4px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}

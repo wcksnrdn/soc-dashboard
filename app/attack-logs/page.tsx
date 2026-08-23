@@ -9,6 +9,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import type { AttackLog, LogStats } from "@/lib/attackLogs";
+import type { XaiResult, AttackReason } from "@/lib/pythonApi";
+import {
+  ThreatTradingChart,
+  AttackVectorDonutChart,
+  TopActorsMatrixChart,
+} from "./ThreatCharts";
 
 // Class Tailwind STATIS per tipe serangan (v4 JIT tak generate class dinamis).
 const TYPE: Record<string, { chip: string; bar: string }> = {
@@ -25,6 +31,10 @@ const TYPE: Record<string, { chip: string; bar: string }> = {
   nosql_injection: { chip: "bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/40", bar: "bg-sky-500" },
   crlf_injection: { chip: "bg-orange-500/15 text-orange-300 ring-1 ring-orange-500/40", bar: "bg-orange-500" },
   normal: { chip: "bg-slate-500/15 text-slate-300 ring-1 ring-slate-500/40", bar: "bg-slate-500" },
+  // benign = bersih (tak ada sinyal serangan + ML normal) -> hijau "aman".
+  benign: { chip: "bg-green-500/15 text-green-300 ring-1 ring-green-500/40", bar: "bg-green-500" },
+  // anomalous = ML curiga TAPI tak ada signature (jenis tak dikenal) -> amber "waspada".
+  anomalous: { chip: "bg-amber-500/15 text-amber-300 ring-1 ring-amber-500/40", bar: "bg-amber-500" },
   unknown: { chip: "bg-neutral-600/20 text-neutral-300 ring-1 ring-neutral-600/40", bar: "bg-neutral-500" },
 };
 const typeStyle = (t: string) => TYPE[t] ?? TYPE.unknown;
@@ -74,7 +84,11 @@ const BEHAVIORAL = new Set(["brute_force", "recon"]);
  * PERILAKU-nya (100 login/2 dtk) yang jahat → verdict tetap THREAT.
  */
 function verdict(l: AttackLog): { label: "THREAT" | "BENIGN"; by: string } {
-  const typeReal = !!l.attack_type && !["normal", "unknown"].includes(l.attack_type);
+  // Tipe non-ancaman: honeypot kini melabeli 'benign' (bersih) & 'anomalous'
+  // (ML curiga, tanpa signature). 'benign'/'normal'/'unknown' = BUKAN ancaman;
+  // 'anomalous' TETAP ancaman (ditangkap lewat mlAttack di bawah).
+  const typeReal =
+    !!l.attack_type && !["normal", "benign", "unknown"].includes(l.attack_type);
   const mlAttack = !!l.ml_prediction && l.ml_prediction !== "normal";
   if (typeReal || mlAttack) {
     let by: string;
@@ -264,40 +278,15 @@ export default function AttackLogsPage() {
           <StatTile label="Tipe terbanyak" value={topType} />
         </section>
 
-        {/* Charts: timeline + type breakdown */}
-        <section className="mb-5 grid grid-cols-1 gap-3 lg:grid-cols-[2fr_1fr]">
-          <div className="rounded-md border border-neutral-800 bg-neutral-900/40 p-4">
-            <div className="mb-3 text-[10px] uppercase tracking-widest text-neutral-500">
-              timeline serangan (per jam)
-            </div>
-            <div className="flex h-24 items-end gap-1">
-              {(stats?.timeline ?? []).length === 0 && (
-                <span className="font-mono text-xs text-neutral-600">belum ada data</span>
-              )}
-              {(stats?.timeline ?? []).map((x) => (
-                <div key={x.hour} className="group flex flex-1 flex-col items-center justify-end" title={`${x.hour}:00 — ${x.count}`}>
-                  <div
-                    className="w-full rounded-t-sm bg-cyan-500/60 group-hover:bg-cyan-400"
-                    style={{ height: `${(x.count / timelineMax) * 100}%` }}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className="rounded-md border border-neutral-800 bg-neutral-900/40 p-4">
-            <div className="mb-3 text-[10px] uppercase tracking-widest text-neutral-500">breakdown per tipe</div>
-            <div className="flex flex-col gap-1.5">
-              {typeEntries.length === 0 && <span className="font-mono text-xs text-neutral-600">belum ada data</span>}
-              {typeEntries.map(([t, c]) => (
-                <div key={t} className="flex items-center gap-2">
-                  <span className="w-28 shrink-0 truncate font-mono text-[11px] text-neutral-400">{t}</span>
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-sm bg-neutral-800">
-                    <div className={`h-full rounded-sm ${typeStyle(t).bar}`} style={{ width: `${(c / typeMax) * 100}%` }} />
-                  </div>
-                  <span className="w-8 shrink-0 text-right font-mono text-[11px] text-neutral-400">{c}</span>
-                </div>
-              ))}
-            </div>
+        {/* Trading & Multi-Chart Telemetry Suite */}
+        <section className="mb-6 space-y-4">
+          {/* Main Trading Chart with Candlestick, Trendline MA(3), Volume Bars & Crosshair */}
+          <ThreatTradingChart stats={stats} />
+
+          {/* Sub-grid: Radial Vector Donut & Top Attacking Hosts Matrix */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <AttackVectorDonutChart stats={stats} />
+            <TopActorsMatrixChart stats={stats} />
           </div>
         </section>
 
@@ -512,6 +501,9 @@ function DetailModal({
           )}
         </div>
 
+        {/* ALASAN VONIS — kenapa dilabeli jenis ini (SOC informatif) */}
+        <ReasonPanel log={log} />
+
         <div className="grid grid-cols-[130px_1fr] gap-x-4 gap-y-1.5 font-mono text-[12px]">
           {row("waktu", fmtTime(log.timestamp))}
           {row("sumber", `${log.source} · ${log.source_ip}`)}
@@ -548,6 +540,11 @@ function DetailModal({
           </>
         )}
 
+        {/* XAI — TUNJUKKAN bagian request yang bikin detektor DL curiga */}
+        {log.attack_category === "payload" && (log.url || log.body) && (
+          <XaiHighlight log={log} />
+        )}
+
         {/* Editor label / verifikasi */}
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-neutral-800 pt-3">
           <input
@@ -576,6 +573,318 @@ function DetailModal({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/**
+ * ReasonPanel — "Kenapa dilabeli jenis ini?" Auto-load saat modal dibuka.
+ * Jenis KONTEN -> pola signature khas yang cocok (+ konteksnya). Jenis PERILAKU
+ * (dos/brute_force/recon) -> aturan frekuensi yang memicu. Kalau model curiga tapi
+ * tak ada signature -> jujur akui jenis tak dipastikan. Melengkapi XAI (per-karakter).
+ */
+function ReasonPanel({ log }: { log: AttackLog }) {
+  const [reason, setReason] = useState<AttackReason | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const type = log.attack_type ?? "unknown";
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/explain/reason", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            attack_type: type,
+            method: log.method ?? "GET",
+            url: log.url ?? "",
+            body: log.body ?? "",
+            user_agent: log.user_agent ?? "",
+          }),
+        });
+        const j = await res.json();
+        if (!res.ok) throw new Error(j.error ?? `HTTP ${res.status}`);
+        if (alive) setReason(j as AttackReason);
+      } catch (e) {
+        if (alive) setErr((e as Error).message);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [log.id, type, log.method, log.url, log.body, log.user_agent]);
+
+  const layerColor =
+    reason?.layer?.startsWith("perilaku")
+      ? "text-violet-300 ring-violet-500/40 bg-violet-500/10"
+      : reason?.layer?.startsWith("konten (signature)")
+      ? "text-red-300 ring-red-500/40 bg-red-500/10"
+      : "text-amber-300 ring-amber-500/40 bg-amber-500/10";
+
+  return (
+    <div className="mb-3 rounded border border-neutral-800 bg-neutral-900/40 p-2.5">
+      <div className="mb-1.5 flex items-center gap-2">
+        <span className="text-[10px] font-semibold uppercase tracking-widest text-neutral-500">
+          kenapa dilabeli <span className="text-neutral-300">{type}</span>?
+        </span>
+        {reason && (
+          <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ring-1 ${layerColor}`}>
+            {reason.layer}
+          </span>
+        )}
+      </div>
+
+      {err && <div className="font-mono text-[11px] text-red-300">{err}</div>}
+      {!reason && !err && (
+        <div className="font-mono text-[11px] text-neutral-600">menganalisis…</div>
+      )}
+
+      {reason && (
+        <div className="space-y-1.5 font-mono text-[11px] text-neutral-300">
+          <div>{reason.how}</div>
+          {reason.explanation && <div className="text-neutral-400">{reason.explanation}</div>}
+
+          {reason.signatures_matched.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <span className="text-[10px] uppercase tracking-widest text-neutral-500">
+                pola yang cocok
+              </span>
+              {reason.signatures_matched.map((m, i) => (
+                <div key={i} className="flex flex-wrap items-center gap-2">
+                  <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-red-300 ring-1 ring-red-500/30">
+                    {m.pattern}
+                  </span>
+                  <span className="truncate text-neutral-500">…{m.context}…</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {reason.note && (
+            <div className="border-t border-neutral-800 pt-1 text-[10px] italic text-neutral-500">
+              {reason.note}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * XaiHighlight — panggil /api/explain/attribution lalu sorot teks request dengan
+ * gradasi (merah pekat = paling mendorong keputusan "serangan"). Dua metode:
+ *   occlusion (default, efek langsung) & Integrated Gradients (principled).
+ * Kalau occlusion SENYAP (payload redundan), otomatis pindah ke IG + beri nota.
+ * KEJUJURAN: atribusi = APROKSIMASI/petunjuk triase, BUKAN vonis.
+ */
+function XaiHighlight({ log }: { log: AttackLog }) {
+  const [results, setResults] = useState<{ binary?: XaiResult; multiclass?: XaiResult }>({});
+  const [loading, setLoading] = useState<null | "binary" | "multiclass">(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [method, setMethod] = useState<"occlusion" | "ig">("occlusion");
+  const [target, setTarget] = useState<"binary" | "multiclass">("binary");
+
+  const payloadText = `${log.url ?? ""} ${log.body ?? ""}`.trim();
+  const data = results[target] ?? null;
+  const started = !!results.binary || !!results.multiclass;
+
+  async function run(t: "binary" | "multiclass") {
+    if (results[t]) {
+      setTarget(t);
+      return;
+    }
+    setLoading(t);
+    setErr(null);
+    try {
+      const res = await fetch("/api/explain/attribution", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ payloadText, method: log.method ?? "GET", target: t }),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error ?? `HTTP ${res.status}`);
+      setResults((prev) => ({ ...prev, [t]: j as XaiResult }));
+      setTarget(t);
+      setMethod(j.occlusion?.silent ? "ig" : "occlusion"); // occlusion buta -> IG
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setLoading(null);
+    }
+  }
+
+  const active = data ? (method === "occlusion" ? data.occlusion : data.ig) : undefined;
+  const scores = active?.scores ?? [];
+  const chars = data?.chars ?? [];
+  // NORMAL = biner bilang bukan serangan, atau jenis di-override jadi 'normal'.
+  const benign = !!data && (data.verdict.attack === false || data.verdict.attack_type === "normal");
+
+  return (
+    <div className="mt-4 border-t border-neutral-800 pt-3">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-[10px] uppercase tracking-widest text-neutral-500">
+          xai · bagian mana yang bikin model curiga
+        </span>
+        {!started && (
+          <button
+            onClick={() => run("binary")}
+            disabled={loading !== null}
+            className="rounded border border-cyan-700/60 px-2 py-1 font-mono text-[11px] text-cyan-300 hover:bg-cyan-500/10 disabled:opacity-50"
+          >
+            {loading ? "menghitung…" : "🔍 Jelaskan (XAI)"}
+          </button>
+        )}
+      </div>
+
+      {/* Toggle mode atribusi: biner (serangan/bukan) vs jenis (multi-class + contrastive) */}
+      {started && (
+        <div className="mb-2 flex overflow-hidden rounded border border-neutral-700 font-mono text-[11px]">
+          <button
+            onClick={() => run("binary")}
+            className={`px-2 py-0.5 ${target === "binary" ? "bg-cyan-500/20 text-cyan-300" : "text-neutral-400 hover:text-neutral-200"}`}
+          >
+            serangan/bukan
+          </button>
+          <button
+            onClick={() => run("multiclass")}
+            disabled={loading === "multiclass"}
+            className={`px-2 py-0.5 ${target === "multiclass" ? "bg-violet-500/20 text-violet-300" : "text-neutral-400 hover:text-neutral-200"}`}
+          >
+            {loading === "multiclass" ? "memuat…" : "jenis + kenapa"}
+          </button>
+        </div>
+      )}
+
+      {err && (
+        <div className="rounded border border-red-500/40 bg-red-500/10 px-2 py-1.5 font-mono text-[11px] text-red-300">
+          {err}
+        </div>
+      )}
+
+      {data && (
+        <>
+          {/* Jenis untuk request NORMAL: penjaga biner memutuskan bukan serangan. */}
+          {target === "multiclass" && data.verdict.attack_type === "normal" && (
+            <div className="mb-2 rounded border border-slate-600/50 bg-slate-500/10 px-2 py-1.5 font-mono text-[11px] text-slate-300">
+              Jenis: <b className="text-slate-200">NORMAL</b> — request ini diputuskan{" "}
+              <b>bukan serangan</b> oleh detektor{" "}
+              {data.verdict.decided_by ?? "cnn_v9_1"}
+              {data.guard && ` (${((1 - data.guard.attack_prob) * 100).toFixed(1)}% normal)`}.
+              Penamaan jenis serangan hanya berlaku untuk request yang memang serangan.
+            </div>
+          )}
+
+          {/* Penjelasan jenis untuk SERANGAN (paralel dgn nota NORMAL) */}
+          {target === "multiclass" && data.verdict.attack_type !== "normal" && data.verdict.type_desc && (
+            <div className="mb-2 rounded border border-red-500/30 bg-red-500/5 px-2 py-1.5 font-mono text-[11px] text-red-200">
+              Jenis: <b className="uppercase">{data.verdict.attack_type}</b>
+              {data.verdict.confidence != null && ` (${(data.verdict.confidence * 100).toFixed(1)}%)`}
+              {" — "}{data.verdict.type_desc}.
+            </div>
+          )}
+
+          {/* Pemilih metode + verdict model */}
+          <div className="mb-2 flex flex-wrap items-center gap-2 font-mono text-[11px]">
+            <div className="flex overflow-hidden rounded border border-neutral-700">
+              <button
+                onClick={() => setMethod("occlusion")}
+                className={`px-2 py-0.5 ${method === "occlusion" ? "bg-cyan-500/20 text-cyan-300" : "text-neutral-400 hover:text-neutral-200"}`}
+              >
+                occlusion
+              </button>
+              <button
+                onClick={() => setMethod("ig")}
+                className={`px-2 py-0.5 ${method === "ig" ? "bg-cyan-500/20 text-cyan-300" : "text-neutral-400 hover:text-neutral-200"}`}
+              >
+                int. gradients
+              </button>
+            </div>
+            <span className="text-neutral-500">
+              {data.verdict.model_used} → {data.verdict.attack_type}
+              {` (${(((data.verdict.attack_prob ?? data.verdict.confidence) ?? 0) * 100).toFixed(1)}%)`}
+            </span>
+            {data.agreement && (
+              <span
+                className={data.agreement.pearson >= 0.5 ? "text-emerald-400" : "text-amber-400"}
+                title={data.agreement.note}
+              >
+                agreement r={data.agreement.pearson.toFixed(2)}
+              </span>
+            )}
+          </div>
+
+          {/* Nota occlusion senyap */}
+          {method === "occlusion" && data.occlusion?.silent && (
+            <div className="mb-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 font-mono text-[11px] text-amber-300">
+              ⚠ Occlusion senyap: payload punya banyak pemicu redundan (buang satu,
+              sisanya tetap memicu). Lihat tab <b>int. gradients</b> untuk atribusi.
+            </div>
+          )}
+
+          {/* Nota benign: model bilang NORMAL → sorotan cuma relatif, bukan bukti serangan */}
+          {data.verdict.target === "binary" && data.verdict.attack === false && (
+            <div className="mb-2 rounded border border-slate-600/40 bg-slate-500/10 px-2 py-1.5 font-mono text-[11px] text-slate-300">
+              ℹ️ Model menilai request ini <b>NORMAL</b>. Sorotan di bawah hanya
+              bagian yang <i>relatif</i> paling mirip-serangan — <b>bukan</b> bukti
+              serangan (diredupkan sesuai keyakinan rendah).
+            </div>
+          )}
+
+          {/* Teks tersorot (diredupkan bila verdict normal) */}
+          <div className="whitespace-pre-wrap break-all rounded border border-neutral-800 bg-neutral-950 p-2 font-mono text-[13px] leading-6">
+            {chars.map((ch, i) => {
+              const s = scores[i] ?? 0;
+              const gain = benign ? 0.28 : 0.85;
+              return (
+                <span
+                  key={i}
+                  style={{ backgroundColor: `rgba(239,68,68,${(s * gain).toFixed(3)})` }}
+                  className={s * gain > 0.5 ? "text-white" : "text-neutral-300"}
+                >
+                  {ch}
+                </span>
+              );
+            })}
+          </div>
+
+          {/* Region paling berpengaruh (token-level kalau ada, lebih kebaca) */}
+          {(() => {
+            const regions = (active?.token_regions?.length ? active.token_regions : active?.top_regions) ?? [];
+            return regions.length > 0 ? (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[10px] uppercase tracking-widest text-neutral-500">
+                region kunci
+              </span>
+              {regions.map((r, i) => (
+                <span
+                  key={i}
+                  className="rounded bg-red-500/15 px-1.5 py-0.5 font-mono text-[11px] text-red-300 ring-1 ring-red-500/30"
+                >
+                  {r.text || "␣"} · {(r.peak * 100).toFixed(0)}%
+                </span>
+              ))}
+            </div>
+            ) : null;
+          })()}
+
+          {/* Contrastive (multi-class): kenapa kelas ini, bukan runner-up.
+              Endpoint tak mengirimnya untuk request normal. */}
+          {data.contrastive && (
+            <div className="mt-2 rounded border border-violet-500/30 bg-violet-500/5 px-2 py-1.5 font-mono text-[11px] text-violet-200">
+              <span className="text-violet-400">pembeda jenis:</span> bagian yang bikin
+              ini dinilai <b>{data.contrastive.predicted}</b> (bukan kandidat terdekat{" "}
+              <b>{data.contrastive.runner_up}</b>) →{" "}
+              {data.contrastive.token_regions.slice(0, 3).map((r) => r.text || "␣").join(", ") || "sinyal menyebar"}
+            </div>
+          )}
+
+          <p className="mt-2 font-mono text-[10px] italic leading-4 text-neutral-600">
+            {data.caveat}
+          </p>
+        </>
+      )}
     </div>
   );
 }
